@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Next drop: my release tracker</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1fb;--card:#fff;--ink:#1b1d3a;--mute:#5a5f80;--hi:#5b3fd6}
+@media(prefers-color-scheme:dark){:root{--bg:#15162b;--card:#212340;--ink:#eef0ff;--mute:#a9add0;--hi:#a996ff}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:24px 16px}
+h1{margin:0 0 16px;font-size:2rem}
+form{display:flex;flex-wrap:wrap;gap:8px}
+input,select,button{font:inherit;padding:8px 10px;border-radius:6px;border:1px solid var(--mute);background:var(--card);color:var(--ink)}
+#q{flex:1;min-width:160px}
+button{cursor:pointer}
+ul{list-style:none;padding:0}
+li{display:flex;gap:12px;align-items:center;background:var(--card);border-radius:8px;padding:12px;margin-top:8px}
+li div{flex:1;min-width:0}
+small{display:block;color:var(--mute)}
+.when{color:var(--hi);font-weight:700;text-align:right}
+#msg{color:var(--mute)}
+</style>
+</head>
+<body>
+<main>
+<h1>Next drop</h1>
+<form id="f">
+  <select id="type" aria-label="Type">
+    <option value="anime">Anime</option>
+    <option value="tv">TV show</option>
+    <option value="manga">Manga</option>
+    <option value="movie">Movie</option>
+  </select>
+  <input id="q" placeholder="Title" aria-label="Title" required>
+  <input id="date" type="date" aria-label="Release date (if known)" hidden>
+  <button>Add title</button>
+</form>
+<p id="msg" role="status"></p>
+<ul id="list"></ul>
+<small>This product uses the TMDB API but is not endorsed or certified by TMDB.</small>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const LIST = {
+tv: "Universal Basic Guys|Grimsburg|Tracker|9-1-1|9-1-1: Nashville|The Rookie|The Rookie: North|High Potential|Common Side Effects|Family Guy|Murderbot|Marvel Zombies|The Orville|Naming the Dead|Nobody Wants This|Royal Crackers|Assassin's Creed|Wednesday|All of Us Are Dead|Neagley|Reacher|Stewie|Peaky Blinders: The Immortal Man|Prehistoric Planet|Cross|ONE PIECE (live action)|Statesman|Allegiance|Among Us|From",
+anime: "The One Piece|One Piece|One Punch Man|Record of Ragnarok|Frieren",
+manga: "One Piece|One Punch Man|Record of Ragnarok|Frieren",
+movie: "The Beekeeper 2|Animal Friends|Ice Age 6|Gatto|Sonic the Hedgehog 4|Spider-Man: Beyond the Spider-Verse|Shrek 5|The Bad Guys 3|Frozen 3|Sing 3|Avengers: Secret Wars|Fast Forever|The Wild Robot 2|Tangled (live action)|Lilo & Stitch 2|Incredibles 3|Avatar 4|Coco 2|Avatar 5|Spider-Punk movie|Spider-Woman movie|Now You See Me 4|Blade|One Piece God Valley|One Piece BAAD|Pirates of the Caribbean 6|The Family Plan 3|Red Notice 2|Nobody 3|Extraction 3|The Sea Beast 2|Subversion|Kingsman: The Blue Blood|The King's Man: The Traitor King|Heat 2|Sniper: No Nation – Part 2"
+};
+let items = null;
+try { items = JSON.parse(localStorage.getItem('drops2')); } catch {}
+if (!items) items = Object.entries(LIST).flatMap(([type, s]) => s.split('|').map(name => ({type, name})));
+const save = () => { try { localStorage.setItem('drops2', JSON.stringify(items)); } catch {} };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+async function request(url, options) {
+  for (let i = 0; i < 3; i++) {
+    const r = await fetch(url, options);
+    if (r.status === 404) return null;
+    if (r.ok) return r.json();
+    if (r.status !== 429) break;
+    await wait((Number(r.headers.get('Retry-After')) || 15) * 1000);
+  }
+  throw new Error();
+}
+
+const getKey = () => '8baba8ab6b8bbe247645bcae7df63d0d';
+
+async function movie(item) {
+  const key = getKey();
+  if (!key) return null;
+  const long = key.length > 40;
+  const url = 'https://api.themoviedb.org/3/search/movie?query=' + encodeURIComponent(item.name.replace(/ \(live action\)| movie$/i, '')) + (long ? '' : '&api_key=' + key);
+  const d = await request(url, long ? {headers: {Authorization: 'Bearer ' + key}} : undefined);
+  const today = new Date().toLocaleDateString('en-CA');
+  // Prefer a film that isn't out yet, so an older one with a similar name isn't picked
+  const m = d.results.find(x => !x.release_date || x.release_date >= today) || d.results[0];
+  if (!m) return null;
+  item.match = m.title + (m.release_date ? ' (' + m.release_date.slice(0, 4) + ')' : '');
+  return m.release_date ? {at: new Date(m.release_date + 'T00:00'), label: 'Release'} : null;
+}
+
+async function next(item) {
+  if (item.type === 'movie' && !item.date) return movie(item);
+  if (item.type === 'movie' || item.type === 'manga') {
+    return item.date ? {at: new Date(item.date + 'T00:00'), label: item.type === 'movie' ? 'Release' : 'Next chapter'} : null;
+  }
+  if (item.type === 'anime') {
+    const d = await request('https://graphql.anilist.co', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({query: 'query($s:String){Page(perPage:10){media(search:$s,type:ANIME,sort:SEARCH_MATCH){status title{english romaji} nextAiringEpisode{episode airingAt}}}}', variables: {s: item.name}})
+    });
+    const list = d.data.Page.media;
+    const m = list.find(x => x.nextAiringEpisode) || list[0];
+    if (!m) return null;
+    item.match = m.title.english || m.title.romaji;
+    const n = m.nextAiringEpisode;
+    return n && {at: new Date(n.airingAt * 1000), label: 'Episode ' + n.episode};
+  }
+  const d = await request('https://api.tvmaze.com/singlesearch/shows?embed=nextepisode&q=' + encodeURIComponent(item.name.replace(' (live action)', '')));
+  if (!d) return null;
+  item.match = d.name + (d.premiered ? ' (' + d.premiered.slice(0, 4) + ')' : '');
+  const n = d._embedded && d._embedded.nextepisode;
+  return n && {at: new Date(n.airstamp), label: `Season ${n.season}, episode ${n.number}`};
+}
+
+function countdown(at) {
+  const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const n = Math.round((day(at) - day(new Date())) / 864e5);
+  return n < 0 ? 'Out now' : n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `In ${n} days`;
+}
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+const results = new Map();
+const KIND = {tv: 'TV', anime: 'Anime', manga: 'Manga', movie: 'Movie or other'};
+function render() {
+  const rank = i => results.get(i)?.n?.at ?? Infinity;
+  $('list').replaceChildren(...[...items].sort((a, b) => rank(a) - rank(b)).map(item => {
+    const {n, failed} = results.get(item) || {};
+    const li = el('li'), info = el('div'), del = el('button', 'Remove');
+    const manual = item.type === 'movie' || item.type === 'manga';
+    let text = !results.has(item) ? 'Loading…' : failed ? 'Could not load. Refresh to try again.' : n ? `${n.label}, ${n.at.toLocaleDateString()}` : manual ? 'No date added' : 'No date found';
+    if (item.match) text += '. Matched: ' + item.match;
+    info.append(el('strong', item.name), el('small', KIND[item.type] + '. ' + text));
+    if (manual) {
+      const d = el('input'); d.type = 'date'; d.value = item.date || ''; d.setAttribute('aria-label', 'Date for ' + item.name);
+      d.onchange = async () => { item.date = d.value; save(); results.set(item, {n: await next(item)}); render(); };
+      info.append(d);
+    }
+    del.onclick = () => { items = items.filter(x => x !== item); save(); render(); };
+    li.append(info, el('span', n ? countdown(n.at) : '', 'when'), del);
+    return li;
+  }));
+}
+
+async function load(list) {
+  for (const item of list) {
+    try { results.set(item, {n: await next(item)}); }
+    catch { results.set(item, {failed: true}); }
+    render();
+    if (item.type === 'tv') await wait(600);
+    if (item.type === 'anime') await wait(2000);
+  }
+}
+
+$('type').onchange = () => { $('date').hidden = !['manga','movie'].includes($('type').value); };
+
+$('f').onsubmit = e => {
+  e.preventDefault();
+  const type = $('type').value, name = $('q').value.trim();
+  if (!name) return;
+  const item = {type, name, date: $('date').value};
+  items.push(item); save();
+  $('f').reset(); $('date').hidden = true; $('msg').textContent = 'Added ' + name;
+  render(); load([item]);
+};
+
+render();
+load([...items]);
+</script>
+</body>
+</html>
